@@ -4,6 +4,7 @@ import os
 import requests
 import tqdm
 import sqlite3
+import time
 import numpy as np
 import pandas as pd
 from scipy.stats import genextreme
@@ -14,8 +15,8 @@ from rdkit.Chem import AllChem, DataStructs, Descriptors, rdFingerprintGenerator
 
 AGGREGATORS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aggregators_050219.tsv") 
 
-_MORGAN_GEN      = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=1024)
-_MORGAN_GEN_2048 = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+
+_MORGAN_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=1024)
 
 # Multipliers to convert each unit to nM (matching R script activity_unit_transforms)
 ACTIVITY_UNIT_TRANSFORMS = {
@@ -233,21 +234,34 @@ def generate_fingerprints(data, fpSize=2048, useFeatures=False):
 ## Fetch UniProt ID from UniProt accession
 ################################################################
 def fetch_batch(batch):
-	url = "https://rest.uniprot.org/uniprotkb/search"
-	query_string = " OR ".join(f"accession:{acc}" for acc in batch)
-	params = {
+    url = "https://rest.uniprot.org/uniprotkb/search"
+    query_string = " OR ".join(f"accession:{acc}" for acc in batch)
+    params = {
 		"query": query_string,
 		"fields": "accession,id",
 		"format": "json",
 		"size": len(batch),
-	}
-	response = requests.get(url, params=params)
-	response.raise_for_status()
-	return response.json().get("results", [])
+        }
+    for attempt in range(8):
+    
+        try:
+            response = requests.get(url, params=params, timeout=60)
+        except requests.exceptions.RequestException:
+            if attempt == 7:
+                raise
+            time.sleep(min(2 ** attempt, 60))
+            continue
+        if response.status_code in (429,500,502, 503, 504) and attempt < 7:
+            retry_after = response.headers.get("Retry-After")
+            wait = float(retry_after) if retry_after and retry_after.isdigit() else min(2 ** attempt, 60)
+            time.sleep(wait)
+            continue
+        response.raise_for_status()
+        return response.json().get("results", [])
 
 def fetch_uniprot_id(accession_list):
 	BATCH_SIZE = 30
-	MAX_WORKERS = 4
+	MAX_WORKERS = 2
 	results = {}
 
 	batches = [accession_list[i:i + BATCH_SIZE] for i in range(0, len(accession_list), BATCH_SIZE)]
@@ -336,11 +350,11 @@ def sqlite_to_csv(sqlite_lib, aggregator_file=None):
 	if not os.path.exists("tmp.tsv") :
 
 		print("Reading sqlite database: {}".format(sqlite_lib))
-		connect = sqlite3.connect("{}".format(sqlite_lib))
+		connect = sqlite3.connect("file:{}?mode=ro&immutable=1".format(sqlite_lib),uri=True)
 		connect.execute("PRAGMA cache_size = -131072")  # 128 MB page cache
 		connect.execute("PRAGMA temp_store = MEMORY")   # keep temp tables in RAM
 		connect.execute("PRAGMA mmap_size = 536870912") # 512 MB memory-mapped I/O
-		connect.execute("PRAGMA journal_mode = WAL")
+		# connect.execute("PRAGMA journal_mode = WAL")
 		data = pd.read_sql_query(query, connect)
 		data = data.drop(columns = ["type"])
 		connect.close()
