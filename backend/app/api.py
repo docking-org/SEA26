@@ -11,12 +11,13 @@ from .routes.sea_routes import router as sea_router
 from .routes.boltz_routes import router as boltz_router
 from .routes.admin_routes import router as admin_router
 from .auth import router as auth_router
-from .utils.sea_tools import get_target_files
+from .utils.sea_tools import preload_all_datasets
+from .config import get_chembl_datasets
 
 load_dotenv(find_dotenv())
 
-# Pre-load target files into cache at startup
-get_target_files()
+# Pre-load target files for all configured ChEMBL versions at startup
+preload_all_datasets(get_chembl_datasets())
 
 app = FastAPI()
 

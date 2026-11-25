@@ -25,6 +25,18 @@ function HomePage() {
   const [bannerVisible, setBannerVisible] = useState(true);
 
   const [altchaDisabled, setAltchaDisabled] = useState(null);
+  const [chemblVersions, setChemblVersions] = useState([]);
+  const [chemblVersion, setChemblVersion] = useState('');
+
+  useEffect(() => {
+    fetch('/api/chembl_versions')
+      .then(r => r.json())
+      .then(data => {
+        setChemblVersions(data.versions || []);
+        setChemblVersion(data.default || '');
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetch('/api/captcha/challenge')
@@ -132,6 +144,7 @@ function HomePage() {
 
     const formData = {
       query: processedQuery,
+      chembl_version: chemblVersion,
       fingerprint_type: fingerprintType,
       reference_target: referenceTarget,
       reference_custom_targets: referenceCustomTargets,
@@ -361,7 +374,9 @@ HDAC1 [O-]C(=O)CCC butyrate`}
           </div>
         )}
         {/* Your main application components go here */}
-        <div className="text-right text-xs text-teal-300/70">ChEMBL library version: {import.meta.env.VITE_CHEMBL_VERSION}</div>
+        <div className="text-right text-xs text-teal-300/70">
+          Current ChEMBL library version: {chemblVersion || import.meta.env.VITE_CHEMBL_VERSION}
+        </div>
         <div className="flex-col items-center justify-center min-h-screen py-2">
         <div className="mt-5 px-4 py-4 sm:px-10 sm:py-5">
           <h1 className="text-3xl font-semibold tracking-tight text-balance text-teal-100 sm:text-5xl lg:text-7xl">
@@ -437,6 +452,21 @@ HDAC1 [O-]C(=O)CCC butyrate`}
                         ⚠️ {errorMessage}
                       </p>
                     )}
+                    {chemblVersions.length > 1 && (
+                      <div className="mt-3 flex items-center gap-2 text-sm text-teal-250">
+                        <label htmlFor="chembl-version-select text-teal-250">ChEMBL version:</label>
+                        <select
+                          id="chembl-version-select"
+                          value={chemblVersion}
+                          onChange={(e) => setChemblVersion(e.target.value)}
+                          className="bg-transparent border border-teal-300/40 rounded px-2 py-1 text-teal-100 text-sm focus:outline-none focus:ring-1 focus:ring-teal-300/50"
+                        >
+                          {chemblVersions.map(v => (
+                            <option key={v} value={v} className="bg-teal-200 text-teal-100">ChEMBL {v}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -444,7 +474,7 @@ HDAC1 [O-]C(=O)CCC butyrate`}
 
             {!showAdvanced && (
               <div className="mt-3">
-                <p className="text-teal-950 mb-2">Examples:</p>
+                <p className="text-teal-200 mb-2">Examples:</p>
                 <p className="text-pretty text-sm sm:text-base text-teal-950 break-all sm:break-norma bg-white/50 p-3 rounded-md">
                   <pre>
                   COc1ccc2[nH]cc(c2c1)C(CC)CN<br/>

@@ -376,12 +376,7 @@ async def boltz_submit_from_heatmap(request: Request, authorization: str = Heade
 
 
 @router.get("/boltz_job_status")
-def boltz_job_status(request: Request, authorization: str = Header(None)):
-    client_ip = request.client.host if request.client else ""
-    if not _is_internal_ip(client_ip):
-        if not authorization or not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Authentication required")
-        get_current_user(authorization[7:])
+def boltz_job_status(request: Request):
     task_id = request.query_params.get("task_id")
     if not task_id:
         raise HTTPException(status_code=400, detail="task_id required")

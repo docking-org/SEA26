@@ -27,6 +27,7 @@ export default function Result() {
     const [errorMessage, setErrorMessage] = useState(null);
     const [boltzStatus, setBoltzStatus] = useState(undefined); // undefined = never fetched; null = fetched, no boltz jobs
     const [boltzJobs, setBoltzJobs] = useState({}); // job_key -> { chembl_id, ligand, status }
+    const [chemblVersion, setChemblVersion] = useState('');
 
     // RDkit images
     const [rdkitReady, setRdkitReady] = useState(false);
@@ -93,6 +94,7 @@ export default function Result() {
             const data = await response.json();
 
             setTaskStatus(data.status);
+            if (data.chembl_version) setChemblVersion(data.chembl_version);
             setBoltzStatus(data.boltz_status ?? null); // null means fetched but no boltz jobs
             if (data.boltz_status) {
                 fetch(`/api/boltz_job_status?task_id=${taskId}`)
@@ -549,6 +551,9 @@ export default function Result() {
             <div className="px-4 py-4 sm:px-10 sm:py-5 bg-gray-50 rounded-lg" >
                 <h1 className="text-2xl  font-bold mb-4">Result Page</h1>
                 <p className="mb-2">Your task ID is: {taskId}</p>
+                {chemblVersion && (
+                    <p className="mb-2 text-sm text-gray-600">ChEMBL version: <span className="font-semibold">{chemblVersion}</span></p>
+                )}
 
                 {taskStatus === 'EXPIRED' && (
                     <div className="p-5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">

@@ -13,6 +13,9 @@ import numpy as np
 import redis
 import pickle
 from .helper import get_smiles_property, _mkdir_, remove_salt, known_test_tc, calc_tanimoto_sets, sea_score, save_progress, get_progress
+from .scripts.run_sea_genextreme import load_gev_params
+from .utils.sea_tools import get_target_files, gev_paths, TC_CUTOFF, GEV_BIN_WIDTH
+from .config import get_chembl_datasets
 from .scripts.generate_boltz_jobs import generate_jobs as _generate_boltz_jobs, write_yaml as _write_boltz_yaml, sanitize as _sanitize_boltz
 from dotenv import load_dotenv, find_dotenv
 import os
@@ -26,7 +29,9 @@ _acc2seq_cache: dict = {}  # loaded once at worker init; avoids re-reading the l
 
 
 def _load_acc2seq():
-    data_folder = os.getenv("SEA_DATA_FOLDER", "")
+    default_ver = get_default_chembl_version()
+    datasets = get_chembl_datasets()
+    data_folder = datasets.get(default_ver, os.getenv("SEA_DATA_FOLDER", ""))
     lookup_path = os.getenv(
         "SEA_UNIPROT_INFO_FILE",
         os.path.join(data_folder, "uniprot_chembl_id_uniprot_info.tsv"),
@@ -47,6 +52,20 @@ celery = Celery(
     backend=os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6380/1")
 )
 celery.autodiscover_tasks()
+
+import socket as _socket
+celery.conf.broker_transport_options = {
+    "socket_keepalive": True,
+    "socket_keepalive_options": {
+        _socket.TCP_KEEPIDLE: 60,
+        _socket.TCP_KEEPINTVL: 10,
+        _socket.TCP_KEEPCNT: 5,
+    },
+    "socket_timeout": 30,
+    "retry_on_timeout": True,
+}
+celery.conf.broker_connection_retry_on_startup = True
+celery.conf.broker_connection_retry = True
 
 # Redis cache for target DataFrames (using separate DB to avoid conflicts)
 redis_cache = redis.Redis(
@@ -217,21 +236,22 @@ def get_cached_target(target_file):
 @celery.task(name="sea.warm_cache")
 def warm_target_cache():
     """Pre-populate Redis cache with all target files."""
-    data_folder = os.getenv("SEA_DATA_FOLDER")
-    if not data_folder:
-        print("warm_target_cache: SEA_DATA_FOLDER not set, skipping")
+    datasets = get_chembl_datasets()
+    if not datasets:
+        print("warm_target_cache: no datasets found, skipping")
         return {"total_files": 0, "cached": 0, "errors": 0}
-    if not os.path.isdir(data_folder):
-        print(f"warm_target_cache: SEA_DATA_FOLDER does not exist: {data_folder}, skipping")
-        return {"total_files": 0, "cached": 0, "errors": 0}
-    print(f"Warming Redis cache from {data_folder}...")
+    print(f"Warming Redis cache for versions: {list(datasets)}")
 
-    # Find all .tsv files
+    # Find all target .tsv files across all dataset versions
     target_files = []
-    for folder in os.listdir(data_folder):
-        folder_path = os.path.join(data_folder, folder)
-        if os.path.isdir(folder_path):
-            target_files.extend(glob.glob(os.path.join(folder_path, "*.tsv")))
+    for version, data_folder in datasets.items():
+        if not os.path.isdir(data_folder):
+            print(f"warm_target_cache: {version} path does not exist: {data_folder}, skipping")
+            continue
+        for folder in os.listdir(data_folder):
+            folder_path = os.path.join(data_folder, folder)
+            if os.path.isdir(folder_path):
+                target_files.extend(glob.glob(os.path.join(folder_path, "*.tsv")))
 
     cached_count = 0
     error_count = 0
@@ -405,7 +425,9 @@ def postprocess_sea_job(group_results, task_id, list_chembl, smiles_test):
     redis_cache.delete(f"input:{task_id}")
 
     job_dir = os.environ.get("SEA_JOB_DIR")
-    data_folder = os.environ.get("SEA_DATA_FOLDER")
+    _progress = get_progress(task_id) or {}
+    _chembl_ver = _progress.get("chembl_version") or get_default_chembl_version()
+    data_folder = get_chembl_datasets().get(_chembl_ver, os.environ.get("SEA_DATA_FOLDER", ""))
     save_folder = f"{job_dir}/{task_id}/sea_output"
     log_dir = f"{job_dir}/{task_id}/logs"
 
@@ -1035,10 +1057,159 @@ def run_boltz_job(self, task_id: str, job_key: str, boltz_dir: str, run_script: 
             print(f"run_boltz_job: MSA cache population failed for {job_key}: {e}")
 
 
+@celery.task(name="main.resubmit_stuck_sea_jobs")
+def resubmit_stuck_sea_jobs():
+    """Find SEA jobs stuck in RUNNING state with no progress for >30 min and re-dispatch their chord."""
+    import shutil
+
+    job_base = os.getenv("SEA_JOB_DIR", "")
+    if not job_base or not os.path.isdir(job_base):
+        return {"resubmitted": [], "count": 0}
+
+    stuck_threshold = 30 * 60  # seconds
+    now = time.time()
+    resubmitted = []
+
+    for entry in os.scandir(job_base):
+        if not entry.is_dir() or entry.name == "msa_cache":
+            continue
+        progress_file = os.path.join(entry.path, ".progress")
+        if not os.path.exists(progress_file):
+            continue
+        if now - os.path.getmtime(progress_file) < stuck_threshold:
+            continue
+
+        try:
+            progress = get_progress(entry.name)
+        except Exception:
+            continue
+
+        if not progress or progress.get("status") != "RUNNING":
+            continue
+        if os.path.exists(os.path.join(entry.path, "sea_output", "sea_result.tsv")):
+            continue
+
+        task_id = entry.name
+        chembl_version = progress.get("chembl_version")
+        if not chembl_version:
+            print(f"resubmit_stuck_sea_jobs: no chembl_version for {task_id}, skipping")
+            continue
+
+        input_file = os.path.join(entry.path, "input.smi")
+        if not os.path.exists(input_file):
+            print(f"resubmit_stuck_sea_jobs: no input.smi for {task_id}, skipping")
+            continue
+
+        try:
+            datasets = get_chembl_datasets()
+            if chembl_version not in datasets:
+                print(f"resubmit_stuck_sea_jobs: unknown chembl_version {chembl_version} for {task_id}")
+                continue
+            data_folder = datasets[chembl_version]
+
+            age_min = int((now - os.path.getmtime(progress_file)) / 60)
+            print(f"resubmit_stuck_sea_jobs: resubmitting {task_id} (stuck {age_min} min)")
+
+            # Clean up old state
+            sea_output = os.path.join(entry.path, "sea_output")
+            if os.path.isdir(sea_output):
+                shutil.rmtree(sea_output)
+            os.makedirs(sea_output, exist_ok=True)
+            r.delete(f"progress:{task_id}:completed_cnt")
+            redis_cache.delete(f"input:{task_id}")
+            redis_cache.delete(f"fp_test:{task_id}")
+
+            with open(input_file) as f:
+                input_data = f.read()
+            smiles_test = [
+                f"{remove_salt(parts[0])} {parts[1] if len(parts) > 1 else parts[0]}"
+                for x in input_data.splitlines()
+                if x.strip()
+                for parts in [x.strip().split()]
+            ]
+
+            # Load GEV params from the copy saved at submission time
+            gev_cache_file = os.path.join(entry.path, "gev_params.tsv")
+            if not os.path.exists(gev_cache_file):
+                _, gev_cache_file = gev_paths(data_folder)
+            gev_freq_file, _ = gev_paths(data_folder)
+            gev_c, gev_loc, gev_scale = load_gev_params(gev_freq_file, gev_cache_file, bin_width=GEV_BIN_WIDTH)
+
+            list_chembl = get_target_files(data_folder)
+            total = len(list_chembl)
+
+            save_progress(task_id, {"status": "PENDING", "progress": 0, "total_targets": total, "chembl_version": chembl_version})
+
+            smiles_key = f"input:{task_id}"
+            fp_key = f"fp_test:{task_id}"
+            redis_cache.setex(smiles_key, 86400, pickle.dumps(smiles_test))
+            data_test, _ = get_smiles_property(smiles_test)
+            fp_test = data_test[np.arange(2048)].to_numpy()
+            redis_cache.setex(fp_key, 86400, pickle.dumps(fp_test))
+
+            CHUNK_SIZE = 100
+            target_chunks = [list_chembl[i:i + CHUNK_SIZE] for i in range(0, total, CHUNK_SIZE)]
+            _num_slots = int(os.getenv("SEA_NUM_SLOTS", "4"))
+            sea_queue = f"sea-slot-{get_next_sea_slot(_num_slots)}"
+
+            signatures = [
+                sea_target_score_batch.s(
+                    targets=chunk,
+                    parent_task_id=task_id,
+                    total_targets=total,
+                    smiles_key=smiles_key,
+                    fp_key=fp_key,
+                    tc_cutoff=TC_CUTOFF,
+                    gev_c=gev_c,
+                    gev_loc=gev_loc,
+                    gev_scale=gev_scale,
+                ).set(queue=sea_queue)
+                for chunk in target_chunks
+            ]
+            callback = postprocess_sea_job.s(
+                task_id=task_id,
+                list_chembl=list_chembl,
+                smiles_test=smiles_test,
+            )
+            result = chord(signatures)(callback)
+            result.parent.id = task_id
+            result.parent.save()
+
+            celery.backend.store_result(
+                task_id=task_id,
+                result={
+                    "status": "RUNNING",
+                    "completed_cnt": 0,
+                    "total_targets": total,
+                    "progress": 0,
+                    "group_id": result.id,
+                    "sea_results": [],
+                },
+                state="RUNNING",
+            )
+            save_progress(task_id, {"status": "RUNNING"})
+
+            # Ensure job slot remains occupied so postprocess_sea_job can release it
+            r.sadd("active:jobs", task_id)
+            r.expire("active:jobs", 3600)
+
+            print(f"resubmit_stuck_sea_jobs: resubmitted {task_id} with {total} targets")
+            resubmitted.append(task_id)
+
+        except Exception as e:
+            print(f"resubmit_stuck_sea_jobs: failed to resubmit {task_id}: {e}")
+
+    return {"resubmitted": resubmitted, "count": len(resubmitted)}
+
+
 celery.conf.beat_schedule = {
     'daily-cleanup-task': {
         'task': 'main.cleanup_task',
         'schedule': crontab(minute=15, hour='*'),  # Run every hour
+    },
+    'resubmit-stuck-sea-jobs': {
+        'task': 'main.resubmit_stuck_sea_jobs',
+        'schedule': crontab(minute='*/15'),  # Every 15 minutes
     },
 }
 
