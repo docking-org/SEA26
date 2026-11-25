@@ -57,7 +57,7 @@ services:
     command: uvicorn backend.app.api:app --host 0.0.0.0 --port 5055 --reload --proxy-headers 
     volumes:
       - ./backend:/home/sea/backend
-      - ${SEA_DATA_FOLDER}:${SEA_DATA_FOLDER}
+      - ${SEA_DATASETS_BASE}:${SEA_DATASETS_BASE}
       - ${SEA_JOB_DIR}:${SEA_JOB_DIR}
 
 #### REDIS WORKER ####
@@ -80,7 +80,7 @@ services:
     command: celery -A backend.app.celery_worker worker -n sea-worker -Q celery,sea-slot-0,sea-slot-1,sea-slot-2,sea-slot-3 --loglevel=info --concurrency=48 --max-tasks-per-child=100 --prefetch-multiplier=1
     volumes:
       - ./backend:/home/sea/backend
-      - ${SEA_DATA_FOLDER}:${SEA_DATA_FOLDER}
+      - ${SEA_DATASETS_BASE}:${SEA_DATASETS_BASE}
       - ${SEA_JOB_DIR}:${SEA_JOB_DIR}
 
 #### BOLTZ WORKERS — one per GPU ####

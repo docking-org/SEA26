@@ -39,13 +39,14 @@ from ..helper import (
     get_smiles_property,
 )
 from ..utils.sea_tools import get_target_files, gev_paths, TC_CUTOFF, GEV_BIN_WIDTH
+from ..config import get_chembl_datasets, get_default_chembl_version
 from ..auth import get_current_user
 
 router = APIRouter()
 
 
-def _compute_input_hash(query: str) -> str:
-    """SHA256 of sorted, salt-stripped SMILES (names ignored) for cache keying."""
+def _compute_input_hash(query: str, chembl_version: str = "") -> str:
+    """SHA256 of sorted, salt-stripped SMILES + version for cache keying."""
     smiles_list = []
     for line in query.strip().splitlines():
         parts = line.strip().split()
@@ -54,10 +55,10 @@ def _compute_input_hash(query: str) -> str:
         smiles = parts[1] if len(parts) >= 3 else parts[0]
         smiles_list.append(remove_salt(smiles))
     smiles_list.sort()
-    return hashlib.sha256("\n".join(smiles_list).encode()).hexdigest()
+    return hashlib.sha256(f"{chembl_version}\n".encode() + "\n".join(smiles_list).encode()).hexdigest()
 
 
-async def _run_submit(query: str, task_id_prefix: str = "") -> JSONResponse | dict:
+async def _run_submit(query: str, chembl_version: str | None = None) -> JSONResponse | dict:
     """Shared submission logic used by both /submit and /search."""
     non_empty_lines = [l for l in query.strip().splitlines() if l.strip()]
     if len(non_empty_lines) == 0:
@@ -70,9 +71,16 @@ async def _run_submit(query: str, task_id_prefix: str = "") -> JSONResponse | di
         lines_detail = "; ".join([f"Line {line_num}: '{line}'" for line_num, line in invalid_smiles])
         raise HTTPException(status_code=400, detail=f"Invalid SMILES input. Please check the following lines: {lines_detail}")
 
+    datasets = get_chembl_datasets()
+    if not chembl_version:
+        chembl_version = get_default_chembl_version()
+    if chembl_version not in datasets:
+        raise HTTPException(status_code=400, detail=f"Unknown ChEMBL version '{chembl_version}'. Available: {list(datasets)}")
+    data_folder = datasets[chembl_version]
+
     cache_enabled = os.getenv("CACHE_QUERIES", "True").strip().lower() not in ("false", "0", "no")
 
-    input_hash = _compute_input_hash(query) if cache_enabled else None
+    input_hash = _compute_input_hash(query, chembl_version) if cache_enabled else None
     if cache_enabled:
         cached_id = get_cached_job_id(input_hash)
         if cached_id:
@@ -90,8 +98,12 @@ async def _run_submit(query: str, task_id_prefix: str = "") -> JSONResponse | di
     job_dir = f"{os.getenv('SEA_JOB_DIR')}/{task_id}/sea_output"
     _mkdir_(job_dir)
     init_progress_file(task_id)
+    with open(f"{os.getenv('SEA_JOB_DIR')}/{task_id}/chembl_version.txt", "w") as _vf:
+        _vf.write(chembl_version or "")
+    with open(f"{os.getenv('SEA_JOB_DIR')}/{task_id}/sea_output/chembl_version.txt", "w") as _vf:
+        _vf.write(chembl_version or "")
 
-    result = await _submit_sea_job(task_id, query)
+    result = await _submit_sea_job(task_id, query, data_folder, chembl_version)
     if "error" in result:
         release_job_slot(task_id)
     elif cache_enabled:
@@ -110,7 +122,7 @@ async def api_search(request: Request) -> dict[str, str]:
         get_current_user(bearer[7:])
 
     input_data = await request.json()
-    return await _run_submit(input_data["query"])
+    return await _run_submit(input_data["query"], input_data.get("chembl_version"))
 
 
 @router.post("/submit")
@@ -127,10 +139,16 @@ async def submit_task(request: Request) -> dict[str, str]:
         if not verified:
             raise HTTPException(status_code=400, detail="CAPTCHA verification failed")
 
-    return await _run_submit(query)
+    return await _run_submit(query, input_data.get("chembl_version"))
 
 
-async def _submit_sea_job(task_id: str, input_data: str):
+@router.get("/chembl_versions")
+def get_chembl_versions():
+    datasets = get_chembl_datasets()
+    return {"versions": list(datasets.keys()), "default": get_default_chembl_version()}
+
+
+async def _submit_sea_job(task_id: str, input_data: str, data_folder: str, chembl_version: str):
     start = time.time()
     try:
         if not input_data:
@@ -144,23 +162,23 @@ async def _submit_sea_job(task_id: str, input_data: str):
             for parts in [x.strip().split()]
         ]
 
-        gev_freq_file, gev_cache_file = gev_paths()
+        gev_freq_file, gev_cache_file = gev_paths(data_folder)
         tc_cutoff = TC_CUTOFF
 
         if not os.path.exists(gev_freq_file) and not os.path.exists(gev_cache_file):
             raise HTTPException(
                 status_code=503,
-                detail="GEV parameters not available. Ensure 0.29_orig_freq.tsv exists in "
-                       "SEA_DATA_FOLDER or gev_params_tc0.29_bw0.25.tsv exists in GEV_CACHE_DIR.",
+                detail=f"GEV parameters not available for ChEMBL {chembl_version}. "
+                       f"Ensure 0.29_orig_freq.tsv or gev_params_tc0.29_bw0.25.tsv exists in {data_folder}.",
             )
         gev_c, gev_loc, gev_scale = load_gev_params(gev_freq_file, gev_cache_file, bin_width=GEV_BIN_WIDTH)
 
         job_gev_dest = os.path.join(os.getenv("SEA_JOB_DIR"), task_id, "gev_params.tsv")
         shutil.copy2(gev_cache_file, job_gev_dest)
 
-        list_chembl = get_target_files()
+        list_chembl = get_target_files(data_folder)
         total = len(list_chembl)
-        save_progress(task_id, {"status": "PENDING", "progress": 0, "total_targets": total})
+        save_progress(task_id, {"status": "PENDING", "progress": 0, "total_targets": total, "chembl_version": chembl_version})
 
         smiles_key = f"input:{task_id}"
         redis_cache.setex(smiles_key, 86400, pickle.dumps(smiles_test))

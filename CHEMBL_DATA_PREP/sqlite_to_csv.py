@@ -304,6 +304,7 @@ def fit_gev_params(freq_file, out_dir, tc_cutoff=0.29, bin_width=0.25):
         "freq_file":  [freq_file],
     }).to_csv(cache_file, sep="\t")
     print(f"GEV params (c={c:.6f}, loc={loc:.6f}, scale={scale:.6f}) written to {cache_file}")
+    shutil.copy(freq_file, out_dir)
 
 ################################################################
 ## Read in sqlite database and convert to tsv file
