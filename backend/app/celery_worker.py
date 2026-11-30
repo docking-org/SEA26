@@ -369,11 +369,12 @@ def sea_target_score_batch(targets, parent_task_id, total_targets, smiles_key,
             target_name = known["target_name"].iloc[0]
             uniprot_id = known["uniprot_id"].iloc[0] if "uniprot_id" in known.columns else None
             uniprot_accession = known["target_accession"].iloc[0] if "target_accession" in known.columns else None
-            results.append((target_name, z_score, p_value, log_sf, best_tc, uniprot_id, uniprot_accession))
+            target_sequence = known["target_sequence"].iloc[0] if "target_sequence" in known.columns else None
+            results.append((target_name, z_score, p_value, log_sf, best_tc, uniprot_id, uniprot_accession, target_sequence))
         except Exception as e:
             print(f"Error processing target {target}: {e}")
             target_name = os.path.basename(target).split(".")[0]
-            results.append((target_name, None, None, None, None, None, None))
+            results.append((target_name, None, None, None, None, None, None, None))
 
         # Update progress atomically via Redis
         completed = r.incr(f"progress:{parent_task_id}:completed_cnt")
@@ -454,8 +455,8 @@ def postprocess_sea_job(group_results, task_id, list_chembl, smiles_test):
 
         # Pair results with their target files and filter out failures
         valid = [
-            (name, z, p, log_sf, chembl_path, tc, uid, uacc)
-            for (name, z, p, log_sf, tc, uid, uacc), chembl_path in zip(group_results, list_chembl)
+            (name, z, p, log_sf, chembl_path, tc, uid, uacc, seq)
+            for (name, z, p, log_sf, tc, uid, uacc, seq), chembl_path in zip(group_results, list_chembl)
             if z is not None and log_sf is not None
         ]
         n_failed = len(group_results) - len(valid)
@@ -470,7 +471,7 @@ def postprocess_sea_job(group_results, task_id, list_chembl, smiles_test):
             release_job_slot(task_id)
             return {"task_id": task_id, "status": "ERROR"}
 
-        target_name_list, z_score_summary, p_value_summary, log_sf_summary, valid_chembl, best_tc_summary, uniprot_id_list, uniprot_accession_list = zip(*valid)
+        target_name_list, z_score_summary, p_value_summary, log_sf_summary, valid_chembl, best_tc_summary, uniprot_id_list, uniprot_accession_list, target_sequence_list = zip(*valid)
 
         list_chembl_names = []
         for item in valid_chembl:
@@ -487,9 +488,7 @@ def postprocess_sea_job(group_results, task_id, list_chembl, smiles_test):
         sea_result['MaxTc'] = np.round(best_tc_summary, 2)
         sea_result["Uniprot_ID"] = list(uniprot_id_list)
         sea_result["Uniprot_Accession"] = list(uniprot_accession_list)
-
-        # Look up protein sequences from in-memory cache (loaded once at worker init)
-        sea_result["Sequence"] = sea_result["Uniprot_Accession"].map(_acc2seq_cache).fillna("")
+        sea_result['Sequence'] = list(target_sequence_list)
 
         n_before_filter = len(sea_result)
         filtered_result = sea_result[(sea_result["p(P_value)"] >= P_VALUE_THRESHOLD) | (sea_result["MaxTc"] > HIGH_TC_THRESHOLD)]
@@ -704,7 +703,7 @@ def postprocess_sea_job(group_results, task_id, list_chembl, smiles_test):
                 for _target in _rows:
                     target_id = _target['Target_Chembl_ID']
                     accession = _target['Uniprot_Accession']
-                    sequence  = _acc2seq_cache.get(accession)
+                    sequence  = _target['Sequence']
                     if not sequence:
                         _write_log_(phase4_log, f"Phase 4: no sequence for {accession}, skipping")
                         continue
