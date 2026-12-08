@@ -15,7 +15,7 @@ import pickle
 from .helper import get_smiles_property, _mkdir_, remove_salt, known_test_tc, calc_tanimoto_sets, sea_score, save_progress, get_progress
 from .scripts.run_sea_genextreme import load_gev_params
 from .utils.sea_tools import get_target_files, gev_paths, TC_CUTOFF, GEV_BIN_WIDTH
-from .config import get_chembl_datasets
+from .config import get_chembl_datasets, get_default_chembl_version
 from .scripts.generate_boltz_jobs import generate_jobs as _generate_boltz_jobs, write_yaml as _write_boltz_yaml, sanitize as _sanitize_boltz
 from dotenv import load_dotenv, find_dotenv
 import os
