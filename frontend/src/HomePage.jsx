@@ -408,6 +408,7 @@ HDAC1 [O-]C(=O)CCC butyrate`}
               <h2 className="font-semibold mb-2">Caveat Emptor</h2>
               <p className="text-sm sm:text-md">
                 SEA is provided free-of-charge in the hope that it will be useful, but you must use it at your own risk. We make no guarantees about data confidentiality on this public service website.<br/>
+                Results can be differed between different versions of ChEMBL datasets due to difference in number of targets and known ligands.
                 If you would like to use SEA securely, please contact support+sea*bkslab*org.<br/>
                 To determine whether SEA&rsquo;s predictions for your compounds are already known, we recommend you visit the extensive K<sub>i</sub> Database at the NIMH Psychoactive Drug Screening Program.
               </p>

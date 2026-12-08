@@ -11,6 +11,8 @@ export default function Result() {
     const [Uniprot_ID, setUniprot_ID] = useState('');
     const [Uniprot_Accession, setUniprot_Accession] = useState('');
     const [percent1Done, setPercent1Done] = useState(0);
+    const [completedTargets, setCompletedTargets] = useState(0);
+    const [totalTargets, setTotalTargets] = useState(0);
     const [result, setResult] = useState([]);
     const [queryCompounds, setQueryCompounds] = useState([]);
     const [inputCompounds, setInputCompounds] = useState([]);
@@ -108,6 +110,7 @@ export default function Result() {
             }
             if (data.status === 'SUCCESS'){
                 setPercent1Done(100);
+                if (data.total_targets) { setCompletedTargets(data.total_targets); setTotalTargets(data.total_targets); }
                 setResult(data.result);
                 if (data.input) setInputCompounds(data.input);
                 // Cache result in sessionStorage for quick access on revisit
@@ -125,6 +128,8 @@ export default function Result() {
             }
             else if (data.status === 'RUNNING' || data.status === 'PENDING') {
                 setPercent1Done(data.progress ?? 0);
+                if (data.completed_cnt != null) setCompletedTargets(data.completed_cnt);
+                if (data.total_targets != null) setTotalTargets(data.total_targets);
                 // Show results as soon as sea_result.tsv is written (Phase 1 post-processing done)
                 if (data.result && data.result.length > 0) {
                     setResult(data.result);
@@ -588,17 +593,24 @@ export default function Result() {
                             )}
                         </div>
                     </div>
-                    <p className="text-xs text-gray-500 mt-1">
-                        {taskStatus === 'ERROR'
-                            ? 'Task failed.'
-                            : percent1Done === 100
-                                ? 'Complete' :
-                                percent1Done === 0
-                                    ? 'Pending to run...'
-                                : percent1Done >= 98
-                                    ? 'Post-processing output...'
-                                    : 'Scoring targets...'}
-                    </p>
+                    <div className="flex justify-between items-center mt-1">
+                        <p className="text-xs text-gray-500">
+                            {taskStatus === 'ERROR'
+                                ? 'Task failed.'
+                                : percent1Done === 100
+                                    ? 'Complete' :
+                                    percent1Done === 0
+                                        ? 'Pending to run...'
+                                    : percent1Done >= 98
+                                        ? 'Post-processing output...'
+                                        : 'Scoring targets...'}
+                        </p>
+                        {totalTargets > 0 && (
+                            <p className="text-xs text-gray-500">
+                                {completedTargets} / {totalTargets} targets scored
+                            </p>
+                        )}
+                    </div>
                 </div>}
                 {taskStatus === 'ERROR' && (
                     <div className="p-4 bg-red-100 border-l-4 border-red-500 text-red-700 mb-4">

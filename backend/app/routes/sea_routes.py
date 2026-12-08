@@ -5,6 +5,7 @@ import json
 import pickle
 import time
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Union
 
@@ -346,6 +347,19 @@ async def get_result(request: Request):
     return job_info
 
 
+def _read_task_entry(entry):
+    if entry.name == "msa_cache":
+        return None
+    mtime = entry.stat().st_mtime
+    time_stamp = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S")
+    progress = get_progress(entry.name)
+    return {
+        "task_id": entry.name,
+        "time_stamp": time_stamp,
+        "status": progress.get("status", "UNKNOWN") if progress else "UNKNOWN",
+    }
+
+
 @router.get("/recent_tasks")
 def get_recent_tasks(limit: int = 100):
     job_dir = os.getenv("SEA_JOB_DIR")
@@ -354,19 +368,9 @@ def get_recent_tasks(limit: int = 100):
     entries = [e for e in os.scandir(job_dir) if e.stat().st_mtime >= cutoff]
     entries.sort(key=lambda e: e.stat().st_mtime, reverse=True)
     entries = entries[:limit]
-    recent_tasks = []
-    for entry in entries:
-        if entry.name == "msa_cache":
-            continue
-        mtime = entry.stat().st_mtime
-        time_stamp = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S")
-        progress = get_progress(entry.name)
-        recent_tasks.append({
-            "task_id": entry.name,
-            "time_stamp": time_stamp,
-            "status": progress.get("status", "UNKNOWN") if progress else "UNKNOWN",
-        })
-    return {"recent_tasks": recent_tasks}
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        results = list(executor.map(_read_task_entry, entries))
+    return {"recent_tasks": [r for r in results if r is not None]}
 
 
 @router.get("/download")

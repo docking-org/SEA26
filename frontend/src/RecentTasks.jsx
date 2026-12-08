@@ -6,7 +6,7 @@ export default function RecentTasks() {
     const [loading, setLoading] = useState(true);
 
     function fetchRecentTasks() {
-        // Fetch recent tasks from backend API
+        setLoading(true);
         fetch('/api/recent_tasks')
             .then(response => response.json())
             .then(data => setTasks(data.recent_tasks))
@@ -23,7 +23,9 @@ export default function RecentTasks() {
     return (
         <Layout>
         <div className="px-2 sm:px-0">
-            <h1 className="text-xl sm:text-2xl font-bold mb-4">Recent Tasks</h1>
+            <div className="flex items-center justify-between mb-4">
+                <h1 className="text-xl sm:text-2xl font-bold">Recent Tasks</h1> 
+            </div>
             {loading ? (
                 <div className="flex items-center justify-center py-12">
                     <div className="w-8 h-8 border-4 border-teal-600 border-t-transparent rounded-full animate-spin"></div>
